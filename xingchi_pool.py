@@ -45,6 +45,7 @@ from xingchi_chat_bridge import (
     parse_sse_data,
     responses_to_chat,
 )
+from xingchi_history_merge import merge_messages, merge_responses
 from xingchi_tor import proxy_opener, validate_proxy
 
 DEFAULT_BASE_URL = "https://api.xingchiapi.com/v1"
@@ -893,6 +894,38 @@ class PoolHandler(BaseHTTPRequestHandler):
             return self._json_error(400, str(exc), "invalid_request_error"), "-"
         path = (urlsplit(self.path).path or "/").rstrip("/") or "/"
         bridge_payload: dict[str, Any] | None = None
+        relay_body = body
+        if self.server.merge and path == "/v1/responses":
+            try:
+                payload = json.loads(body or b"{}")
+                if not isinstance(payload, dict):
+                    raise ValueError("Тело должно быть JSON-объектом.")
+            except ValueError as exc:
+                return self._json_error(400, str(exc), "invalid_request_error"), "-"
+            payload, stats = merge_responses(
+                payload,
+                keep_recent=self.server.merge_keep_recent,
+                max_items=self.server.merge_max_items,
+                cache_stride=self.server.merge_stride,
+            )
+            relay_body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            print(
+                f"merge responses original={stats['original']} sent={stats['sent']} "
+                f"collapsed={stats['collapsed']}",
+                file=sys.stderr, flush=True,
+            )
+        if (
+            self.server.merge
+            and self.server.claude_base_url
+            and path == "/v1/messages"
+        ):
+            try:
+                claude_payload = json.loads(body or b"{}")
+                if not isinstance(claude_payload, dict):
+                    raise ValueError("Тело должно быть JSON-объектом.")
+            except ValueError as exc:
+                return self._json_error(400, str(exc), "invalid_request_error"), "-"
+            return self._forward_claude(claude_payload), "-"
         if path == "/v1/chat/completions" and self.server.chat_bridge:
             try:
                 payload = json.loads(body or b"{}")
@@ -929,7 +962,7 @@ class PoolHandler(BaseHTTPRequestHandler):
             try:
                 if bridge_payload is not None:
                     return self._forward_chat(account, bridge_payload), last_tag
-                return self._forward(account, body), last_tag
+                return self._forward(account, relay_body), last_tag
             except _UpstreamFailure as exc:
                 last_failure = exc
                 if exc.status in (401, 403):
@@ -1087,6 +1120,76 @@ class PoolHandler(BaseHTTPRequestHandler):
             return 200
         finally:
             response.close()
+
+    def _forward_claude(self, body: dict[str, Any]) -> int:
+        """Проксировать /v1/messages (Claude) на отдельный upstream."""
+        payload, stats = merge_messages(
+            payload,
+            keep_recent=self.server.merge_keep_recent,
+            max_items=self.server.merge_max_items,
+            cache_stride=self.server.merge_stride,
+        )
+        print(
+            f"merge messages original={stats['original']} sent={stats['sent']} "
+            f"collapsed={stats['collapsed']}",
+            file=sys.stderr, flush=True,
+        )
+        scheduler = self.server.scheduler
+        try:
+            index = scheduler.acquire(self.server.queue_timeout)
+        except QueueTimeoutError:
+            return self._json_error(
+                429, "Все слоты пула заняты; повторите запрос позже.",
+                "rate_limit_error", code="queue_timeout",
+                headers={"Retry-After": "1"},
+            )
+        try:
+            account = self.server.pool.accounts[index]
+            url = self.server.claude_base_url.rstrip("/") + "/messages"
+            headers: dict[str, str] = {}
+            for name, value in self.headers.items():
+                if name.casefold() in _HOP_BY_HOP or name.casefold() in (
+                    "accept-encoding", "content-length", "authorization",
+                    "x-api-key", "api-key", "host",
+                ):
+                    continue
+                headers[name] = value
+            headers.setdefault("x-app", "cli")
+            headers.setdefault("anthropic-version", "2023-06-01")
+            headers.setdefault("User-Agent", "claude-cli/2.1.220 (external, sdk-cli)")
+            headers["Content-Type"] = "application/json"
+            headers["Accept-Encoding"] = "identity"
+            headers["Authorization"] = f"Bearer {account.key}"
+            request = Request(
+                url,
+                data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                headers=headers,
+                method="POST",
+            )
+            try:
+                response = self.server.opener.open(
+                    request, timeout=self.server.upstream_timeout,
+                )
+            except HTTPError as exc:
+                failure = self._http_failure(exc)
+                if failure.status in (401, 403):
+                    scheduler.disable(index)
+                elif failure.status == 429:
+                    scheduler.cooldown(index, 30.0)
+                return self._send_failure(failure)
+            except (URLError, TimeoutError, OSError, http.client.HTTPException):
+                return self._json_error(502, "Апстрим недоступен.", "upstream_error")
+            try:
+                content_type = response.headers.get("Content-Type")
+                if _is_event_stream(content_type):
+                    self._stream_response(response.status, response, content_type, None)
+                else:
+                    self._send_buffered(response.status, response.read(), content_type, None)
+                return response.status
+            finally:
+                response.close()
+        finally:
+            scheduler.release(index)
 
     def _http_failure(self, exc: HTTPError) -> _UpstreamFailure:
         try:
@@ -1390,6 +1493,11 @@ class PoolHTTPServer(ThreadingHTTPServer):
         originator: str = DEFAULT_ORIGINATOR,
         chat_bridge: bool = DEFAULT_CHAT_BRIDGE,
         retries: int = 1,
+        merge: bool = False,
+        merge_keep_recent: int = 24,
+        merge_max_items: int = 90,
+        merge_stride: int = 16,
+        claude_base_url: str | None = None,
         probed: int = 0,
         skipped: int = 0,
     ) -> None:
@@ -1399,6 +1507,11 @@ class PoolHTTPServer(ThreadingHTTPServer):
         self.originator = originator
         self.chat_bridge = chat_bridge
         self.retries = retries
+        self.merge = merge
+        self.merge_keep_recent = merge_keep_recent
+        self.merge_max_items = merge_max_items
+        self.merge_stride = merge_stride
+        self.claude_base_url = claude_base_url
         self.proxy = proxy
         self.client_key = client_key
         self.queue_timeout = queue_timeout
@@ -1447,10 +1560,35 @@ def create_server(
     originator: str = DEFAULT_ORIGINATOR,
     chat_bridge: bool = DEFAULT_CHAT_BRIDGE,
     retries: int = 1,
+    merge: bool = False,
+    merge_keep_recent: int = 24,
+    merge_max_items: int = 90,
+    merge_stride: int = 16,
+    claude_base_url: str | None = None,
     probed: int = 0,
     skipped: int = 0,
 ) -> PoolHTTPServer:
-    """Создать (но не запустить) сервер пула."""
+    """Создать (не запустить) сервер пула."""
+    if merge and not 1 <= merge_keep_recent < merge_max_items:
+        raise PoolError("merge_keep_recent должен быть меньше merge_max_items.")
+    if merge and merge_stride < 1:
+        raise PoolError("merge_stride должен быть положительным.")
+    if claude_base_url is not None:
+        if not merge:
+            raise PoolError("--claude-upstream требует --merge.")
+        try:
+            parts = urlsplit(claude_base_url)
+        except ValueError:
+            raise PoolError("Некорректный --claude-upstream.") from None
+        if (
+            parts.scheme.casefold() != "https"
+            or (parts.hostname or "").casefold() != ALLOWED_UPSTREAM_HOST
+            or parts.username or parts.password or parts.query or parts.fragment
+        ):
+            raise PoolError(
+                f"--claude-upstream допускает только https://{ALLOWED_UPSTREAM_HOST}/…"
+            )
+        claude_base_url = claude_base_url.rstrip("/")
     if per_account < 1:
         raise PoolError("--per-account должен быть не меньше 1.")
     if type(retries) is not int or not 0 <= retries <= 3:
@@ -1475,6 +1613,11 @@ def create_server(
         originator=originator,
         chat_bridge=chat_bridge,
         retries=retries,
+        merge=merge,
+        merge_keep_recent=merge_keep_recent,
+        merge_max_items=merge_max_items,
+        merge_stride=merge_stride,
+        claude_base_url=claude_base_url,
         probed=probed,
         skipped=skipped,
     )
@@ -1613,6 +1756,19 @@ def build_parser() -> argparse.ArgumentParser:
                         help="Переводить /v1/chat/completions в Responses (по умолчанию включено).")
     parser.add_argument("--retries", type=int, default=1,
                         help="Повторы на другом аккаунте при 401/403/429/5xx; 0–3.")
+    parser.add_argument("--merge", action=argparse.BooleanOptionalAction,
+                        default=False,
+                        help="Склеивать старую историю /v1/responses в один блок "
+                             "(лимит ходов провайдера).")
+    parser.add_argument("--merge-keep-recent", type=int, default=24,
+                        help="Сколько последних элементов оставлять структурными.")
+    parser.add_argument("--merge-max-items", type=int, default=90,
+                        help="Порог, выше которого old-история склеивается.")
+    parser.add_argument("--merge-stride", type=int, default=16,
+                        help="Шаг границы склейки для стабильного prompt cache.")
+    parser.add_argument("--claude-upstream", default=None,
+                        help="Upstream для /v1/messages, например "
+                             "https://api.xingchiapi.com/v1; по умолчанию выключено.")
     parser.add_argument("--probe", action=argparse.BooleanOptionalAction,
                         default=True,
                         help="Проверять живость ключей при старте (по умолчанию включено).")
@@ -1744,6 +1900,11 @@ def main(argv: list[str] | None = None) -> int:
             originator=args.originator,
             chat_bridge=args.chat_bridge,
             retries=args.retries,
+            merge=args.merge,
+            merge_keep_recent=args.merge_keep_recent,
+            merge_max_items=args.merge_max_items,
+            merge_stride=args.merge_stride,
+            claude_base_url=args.claude_upstream,
             probed=probed,
             skipped=probe_skipped,
         )
