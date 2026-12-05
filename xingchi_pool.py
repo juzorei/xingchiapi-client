@@ -1493,7 +1493,7 @@ class PoolHTTPServer(ThreadingHTTPServer):
         originator: str = DEFAULT_ORIGINATOR,
         chat_bridge: bool = DEFAULT_CHAT_BRIDGE,
         retries: int = 1,
-        merge: bool = False,
+        merge: bool = True,
         merge_keep_recent: int = 24,
         merge_max_items: int = 90,
         merge_stride: int = 16,
@@ -1560,7 +1560,7 @@ def create_server(
     originator: str = DEFAULT_ORIGINATOR,
     chat_bridge: bool = DEFAULT_CHAT_BRIDGE,
     retries: int = 1,
-    merge: bool = False,
+    merge: bool = True,
     merge_keep_recent: int = 24,
     merge_max_items: int = 90,
     merge_stride: int = 16,
@@ -1757,9 +1757,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--retries", type=int, default=1,
                         help="Повторы на другом аккаунте при 401/403/429/5xx; 0–3.")
     parser.add_argument("--merge", action=argparse.BooleanOptionalAction,
-                        default=False,
+                        default=True,
                         help="Склеивать старую историю /v1/responses в один блок "
-                             "(лимит ходов провайдера).")
+                             "(лимит ходов провайдера); --no-merge отключает.")
     parser.add_argument("--merge-keep-recent", type=int, default=24,
                         help="Сколько последних элементов оставлять структурными.")
     parser.add_argument("--merge-max-items", type=int, default=90,

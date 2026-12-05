@@ -1445,6 +1445,15 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(status, 429)
         self.assertEqual(headers.get("Retry-After"), "7")
 
+    def test_merge_is_on_by_default(self) -> None:
+        args = xingchi_pool.build_parser().parse_args(["--db", "x.sqlite3"])
+        self.assertTrue(args.merge)
+        self.assertFalse(
+            xingchi_pool.build_parser().parse_args(
+                ["--db", "x.sqlite3", "--no-merge"]
+            ).merge
+        )
+
     def test_foreign_host_and_origin_are_rejected(self) -> None:
         server = self.start(per_account=1, queue_timeout=2)
         status, _, _ = request(

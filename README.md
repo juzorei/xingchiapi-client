@@ -101,9 +101,9 @@ slug-суффиксом (`1-astra`). Все ключи лежат в `state.api_
 - failover для `/v1/chat/completions`: 401/403 отключают ключ, 429 даёт
   cooldown, 5xx/транспорт повторяются на другом аккаунте (`--retries`, по
   умолчанию 1); после первого SSE-чанка переключение невозможно;
-- `--merge` сворачивает старую историю `/v1/responses` в один блок, чтобы не
-  упираться в лимит ходов провайдера (~105); `--claude-upstream` включает
-  `/v1/messages`;
+- `--merge` (по умолчанию включён, `--no-merge` отключает) сворачивает старую
+  историю `/v1/responses` в один блок, чтобы не упираться в лимит ходов
+  провайдера (~105); `--claude-upstream` включает `/v1/messages`;
 - экспорт CSV/JSONL, `--client-key` обязателен вне loopback.
 
 ```bat
@@ -148,7 +148,7 @@ py -3.12 -B -X utf8 run_tests.py
 node --test tests/dashboard_ui_test.cjs
 ```
 
-Текущий прогон: **752 Python OK, 5 skipped; Node 60/60**. Пропуски — opt-in
+Текущий прогон: **754 Python OK, 5 skipped; Node 60/60**. Пропуски — opt-in
 Camoufox E2E и POSIX-проверки на Windows. Реальный E2E на synthetic loopback-сайте:
 
 ```bash
