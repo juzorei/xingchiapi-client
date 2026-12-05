@@ -886,7 +886,7 @@ class Handler(BaseHTTPRequestHandler):
                     "Квота ключа должна быть конечным неотрицательным числом "
                     "не больше 1000000000."
                 )
-        prefix = body.get("name_prefix", "zcode")
+        prefix = body.get("name_prefix", "1")
         if not _valid_name_prefix(prefix):
             raise ValueError(
                 "Префикс имени: 1–61 символ из A-Z, a-z, 0-9, точка, дефис или подчёркивание."
@@ -1070,7 +1070,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("Укажите корректные email аккаунтов.")
         group_id = None
         quota = None
-        prefix = "zcode"
+        prefix = "1"
         if ensure:
             if "group_id" in body:
                 group_id = body["group_id"]

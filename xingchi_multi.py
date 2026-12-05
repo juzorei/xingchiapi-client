@@ -39,7 +39,7 @@ class MultiRunner:
         *,
         mail_name: str = "tinyhost",
         captcha_token: str | None = None,
-        key_name: str = "zcode-primary",
+        key_name: str = "1",
         group_name: str = "GPT公益",
         code_timeout: float = 180.0,
         stop_on_error: bool = False,

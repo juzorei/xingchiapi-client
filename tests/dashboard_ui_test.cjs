@@ -1280,7 +1280,7 @@ test('Ensure/export scope selected передаёт emails и скачивает
   await ui.submitEnsureKeys({ preventDefault() {} });
   await settle();
   const ensure = ui.requests.find(item => new URL(item.url).pathname === '/api/accounts/keys/ensure');
-  assert.deepEqual(ensure.body, { name_prefix: 'zcode', emails: ['b@example.invalid'], group_id: 17, source: 'site' });
+  assert.deepEqual(ensure.body, { name_prefix: '1', emails: ['b@example.invalid'], group_id: 17, source: 'site' });
   ui.closeEnsureKeys();
   ui.openExportKeys();
   await settle();

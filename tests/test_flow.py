@@ -59,7 +59,7 @@ class FakeApi:
         self.keys_result: list[dict[str, Any]] = []
         self.created_key_result = {
             "id": 81,
-            "name": "zcode-primary",
+            "name": "1",
             "group_id": 17,
             "key": API_KEY,
             "status": "active",
@@ -170,7 +170,7 @@ class ProvisionerTests(unittest.TestCase):
         self.assertEqual(result["email"], EMAIL)
         self.assertEqual(result["password"], PASSWORD)
         self.assertEqual(result["api_key"], API_KEY)
-        self.assertEqual(result["api_key_name"], "zcode-primary")
+        self.assertEqual(result["api_key_name"], "1")
         self.assertEqual(result["api_group"], "GPT公益")
         self.assertEqual(result["api_base_url"], "https://api.xingchiapi.com/v1")
         self.assertEqual(result["check_in"]["claimed_today"], True)
@@ -191,15 +191,15 @@ class ProvisionerTests(unittest.TestCase):
 
         self.assertEqual(
             [(name, group_id) for name, group_id, _ in self.api.create_key_calls],
-            [("zcode-primary", 17), ("zcode-primary-astra", 18)],
+            [("1", 17), ("1-astra", 18)],
         )
         self.assertEqual(result["stage"], "complete")
         self.assertEqual(result["api_key"], API_KEY)
-        self.assertEqual(result["api_key_name"], "zcode-primary")
+        self.assertEqual(result["api_key_name"], "1")
         self.assertEqual(result["api_group"], "GPT公益")
         self.assertEqual(
             [(item["name"], item["group_id"]) for item in result["api_keys"]],
-            [("zcode-primary", 17), ("zcode-primary-astra", 18)],
+            [("1", 17), ("1-astra", 18)],
         )
 
     def test_definite_failure_of_second_group_resumes_only_missing_one(self) -> None:
@@ -219,8 +219,8 @@ class ProvisionerTests(unittest.TestCase):
         self.assertEqual(result["stage"], "complete")
         self.assertEqual(
             [(name, group_id) for name, group_id, _ in self.api.create_key_calls],
-            [("zcode-primary", 17), ("zcode-primary-astra", 18),
-             ("zcode-primary-astra", 18)],
+            [("1", 17), ("1-astra", 18),
+             ("1-astra", 18)],
         )
 
     def test_uncertain_second_group_reuses_server_key_without_repeat(self) -> None:
@@ -279,7 +279,7 @@ class ProvisionerTests(unittest.TestCase):
         self.assertEqual(result["stage"], "complete")
         self.assertEqual(
             [(name, group_id) for name, group_id, _ in self.api.create_key_calls],
-            [("zcode-primary", 17), ("zcode-primary", 18)],
+            [("1", 17), ("1", 18)],
         )
         by_group = {item["group_id"]: item for item in result["api_keys"]}
         self.assertEqual(by_group[17]["key"], legacy_key)
@@ -309,7 +309,7 @@ class ProvisionerTests(unittest.TestCase):
         state["stage"] = "creating_key"
         state["api_keys"] = [item for item in state["api_keys"] if item["group_id"] == 17]
         state["api_key_pending_group_id"] = 18
-        state["api_key_pending_name"] = "zcode-primary-astra"
+        state["api_key_pending_name"] = "1-astra"
         self.store.state = state
         self.api.groups_result = [dict(GROUP)]
         creates_before = len(self.api.create_key_calls)
@@ -336,9 +336,9 @@ class ProvisionerTests(unittest.TestCase):
         names = [name for name, _, _ in self.api.create_key_calls]
         self.assertEqual(len(names), 4)
         self.assertEqual(len(set(names)), 4)
-        self.assertIn("zcode-primary-astra", names)
-        self.assertIn("zcode-primary-astra-19", names)
-        self.assertIn("zcode-primary-astra-20", names)
+        self.assertIn("1-astra", names)
+        self.assertIn("1-astra-19", names)
+        self.assertIn("1-astra-20", names)
         self.assertEqual(len(result["api_keys"]), 4)
 
     def test_restart_logs_in_without_repeating_registration_checkin_or_key_creation(self) -> None:
@@ -411,10 +411,10 @@ class ProvisionerTests(unittest.TestCase):
         self.assertEqual(self.store.state["stage"], "checked_in")
         self.assertEqual(self.api.create_key_calls, [])
 
-        result = Provisioner(self.api, self.store).run(key_name="zcode-primary")
+        result = Provisioner(self.api, self.store).run(key_name="1")
 
         self.assertEqual(result["stage"], "complete")
-        self.assertEqual(self.api.create_key_calls, [("zcode-primary", 17, None)])
+        self.assertEqual(self.api.create_key_calls, [("1", 17, None)])
 
     def test_checkin_timeout_restarts_by_reading_server_status(self) -> None:
         self.api.checkin_error = ApiError("тайм-аут отметки", uncertain=True)
@@ -596,7 +596,7 @@ class ProvisionerTests(unittest.TestCase):
         self.api.keys_result = [
             {
                 "id": 81,
-                "name": "zcode-primary",
+                "name": "1",
                 "group_id": 17,
                 "key": "sk-…",
                 "status": "active",

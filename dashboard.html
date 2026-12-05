@@ -465,10 +465,10 @@
           <div class="field"><label for="create-keys-count">Количество</label><input id="create-keys-count" type="number" min="1" max="20" step="1" value="1" required inputmode="numeric" aria-describedby="create-keys-count-error"><span id="create-keys-count-error" class="field-error" hidden></span></div>
           <div class="field"><label for="create-keys-group">Группа</label><select id="create-keys-group" required aria-describedby="create-keys-group-error"><option value="" selected disabled>Загружаем группы…</option></select><span id="create-keys-group-error" class="field-error" hidden></span></div>
           <div class="field"><label for="create-keys-quota">Лимит квоты</label><input id="create-keys-quota" type="number" min="0" max="1000000000" step="any" inputmode="decimal" placeholder="Без лимита" aria-describedby="create-keys-quota-error create-keys-quota-help"><span id="create-keys-quota-error" class="field-error" hidden></span></div>
-          <div class="field"><label for="create-keys-prefix">Префикс имени</label><input id="create-keys-prefix" type="text" maxlength="61" value="zcode" required autocomplete="off" spellcheck="false" aria-describedby="create-keys-prefix-error create-keys-prefix-help"><span id="create-keys-prefix-error" class="field-error" hidden></span></div>
+          <div class="field"><label for="create-keys-prefix">Префикс имени</label><input id="create-keys-prefix" type="text" maxlength="61" value="1" required autocomplete="off" spellcheck="false" aria-describedby="create-keys-prefix-error create-keys-prefix-help"><span id="create-keys-prefix-error" class="field-error" hidden></span></div>
         </div>
         <p id="create-keys-quota-help" class="hint">Пусто или 0 — без лимита.</p>
-        <p id="create-keys-prefix-help" class="hint">Имена: zcode-1, zcode-2 и далее.</p>
+        <p id="create-keys-prefix-help" class="hint">Имена: 1-1, 1-2 и далее.</p>
         <p id="create-keys-status" class="feedback" role="status" hidden></p>
         <p id="create-keys-error" class="feedback error" role="alert" hidden></p>
         <div id="create-keys-results"></div>
@@ -487,7 +487,7 @@
           <div class="field"><label for="ensure-keys-source">Источник</label><select id="ensure-keys-source"><option value="local" selected>Сохранённый снимок (быстро)</option><option value="site">Перечитать с сайта</option></select></div>
           <div class="field"><label for="ensure-keys-group">Группа для новых ключей</label><select id="ensure-keys-group"><option value="">Не создавать без группы</option></select></div>
           <div class="field"><label for="ensure-keys-quota">Лимит квоты</label><input id="ensure-keys-quota" type="number" min="0" max="1000000000" step="any" inputmode="decimal" placeholder="Без лимита" aria-describedby="ensure-keys-quota-error"><span id="ensure-keys-quota-error" class="field-error" hidden></span></div>
-          <div class="field"><label for="ensure-keys-prefix">Префикс имени</label><input id="ensure-keys-prefix" type="text" maxlength="61" value="zcode" autocomplete="off" spellcheck="false" aria-describedby="ensure-keys-prefix-error"><span id="ensure-keys-prefix-error" class="field-error" hidden></span></div>
+          <div class="field"><label for="ensure-keys-prefix">Префикс имени</label><input id="ensure-keys-prefix" type="text" maxlength="61" value="1" autocomplete="off" spellcheck="false" aria-describedby="ensure-keys-prefix-error"><span id="ensure-keys-prefix-error" class="field-error" hidden></span></div>
         </div>
         <p id="ensure-keys-status" class="feedback" role="status" hidden></p>
         <p id="ensure-keys-error" class="feedback error" role="alert" hidden></p>
@@ -1373,7 +1373,7 @@
       }
       function clearCreateKeysFields() {
         $('create-keys-form').reset();
-        $('create-keys-count').value = '1'; $('create-keys-quota').value = ''; $('create-keys-prefix').value = 'zcode';
+        $('create-keys-count').value = '1'; $('create-keys-quota').value = ''; $('create-keys-prefix').value = '1';
         $('create-keys-group').replaceChildren(optionNode('', 'Загружаем группы…'));
         text($('create-keys-submit'), 'Создать ключи');
         disabled($('create-keys-submit'), true); disabled($('create-keys-cancel'), false); disabled($('create-keys-close-top'), false);
@@ -1751,7 +1751,7 @@
         $('ensure-keys-form').reset(); populateBulkScope('ensure-keys-scope');
         $('ensure-keys-source').value = 'local';
         $('ensure-keys-group').replaceChildren(optionNode('', 'Не создавать без группы'));
-        $('ensure-keys-quota').value = ''; $('ensure-keys-prefix').value = 'zcode';
+        $('ensure-keys-quota').value = ''; $('ensure-keys-prefix').value = '1';
         clearBulkMessages('ensure-keys', ['quota', 'prefix']);
         if (!$('ensure-keys-dialog').open) $('ensure-keys-dialog').showModal();
         $('ensure-keys-scope').focus(); updateControls();

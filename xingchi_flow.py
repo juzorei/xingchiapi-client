@@ -67,7 +67,7 @@ class Provisioner:
         *,
         email: str | None = None,
         password: str | None = None,
-        key_name: str = 'zcode-primary',
+        key_name: str = '1',
         group_name: str = 'GPT公益',
         key_groups: list[str] | None = None,
         captcha_token: str | None = None,

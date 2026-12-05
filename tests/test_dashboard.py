@@ -305,7 +305,7 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(
             [call for call in self.manager.api.calls if call[0] == "create_key"],
-            [("create_key", "private-login-token", "zcode-1", 17, None)],
+            [("create_key", "private-login-token", "1-1", 17, None)],
         )
         self.assertNotIn("quota", json.loads(raw)["created"][0])
 

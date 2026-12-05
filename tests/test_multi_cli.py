@@ -237,7 +237,7 @@ class MultiCliTests(unittest.TestCase):
                     "workers": 2,
                     "interval": 0.5,
                     "max_attempts": 4,
-                    "key_name": "zcode-primary",
+                    "key_name": "1",
                     "group_name": "GPT公益",
                     "execution_mode": "http",
                     "captcha_token": "captcha-private",

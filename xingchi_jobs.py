@@ -579,7 +579,7 @@ class JobManager:
 
     def start(
         self, kind: str, *, count: int = 1, mail_name: str = "tinyhost", workers: int = 1,
-        interval: float = 1.0, max_attempts: int = 3, key_name: str = "zcode-primary",
+        interval: float = 1.0, max_attempts: int = 3, key_name: str = "1",
         group_name: str = "GPT公益", emails: list[str] | None = None,
         captcha_token: str | None = None, execution_mode: str | None = None,
     ) -> str:

@@ -112,7 +112,7 @@ def parser() -> argparse.ArgumentParser:
     register = commands.choices["register"]
     register.add_argument("-n", "--count", type=_count, default=1)
     register.add_argument("--mail", choices=("mailtm", "tinyhost"), default="tinyhost")
-    register.add_argument("--key-name", type=_nonempty, default="zcode-primary")
+    register.add_argument("--key-name", type=_nonempty, default="1")
     register.add_argument("--group", type=_nonempty, default="GPT公益")
     for name in ("checkin", "refresh"):
         commands.choices[name].add_argument(

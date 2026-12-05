@@ -110,7 +110,7 @@ def parser() -> argparse.ArgumentParser:
         command.add_argument('--import-state', type=Path, help='Импорт старого JSON без изменения источника.')
     run = commands.choices['run']
     run.add_argument('--email', help='Адрес для одного нового аккаунта; при продолжении необязателен.')
-    run.add_argument('--key-name', default='zcode-primary')
+    run.add_argument('--key-name', default='1')
     run.add_argument('--group', default='GPT公益')
     run.add_argument('--format', choices=('json', 'text'), default='json', help='Формат вывода.')
     checkin = commands.add_parser('checkin', help='Выполнить только check-in сохранённого аккаунта.')
