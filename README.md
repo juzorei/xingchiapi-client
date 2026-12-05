@@ -98,6 +98,9 @@ BAT-файлы: `Shops.bat` (меню), `Register.bat`, `Checkin.bat`. Паро�
 - `--chat-bridge` (по умолчанию включён) переводит Chat Completions в Responses,
   включая tools, usage и SSE;
 - probe при старте отсеивает мёртвые ключи, `--require-tor` проверяет exit;
+- failover для `/v1/chat/completions`: 401/403 отключают ключ, 429 даёт
+  cooldown, 5xx/транспорт повторяются на другом аккаунте (`--retries`, по
+  умолчанию 1); после первого SSE-чанка переключение невозможно;
 - экспорт CSV/JSONL, `--client-key` обязателен вне loopback.
 
 ```bat
@@ -142,7 +145,7 @@ py -3.12 -B -X utf8 run_tests.py
 node --test tests/dashboard_ui_test.cjs
 ```
 
-Текущий прогон: **736 Python OK, 5 skipped; Node 60/60**. Пропуски — opt-in
+Текущий прогон: **745 Python OK, 5 skipped; Node 60/60**. Пропуски — opt-in
 Camoufox E2E и POSIX-проверки на Windows. Реальный E2E на synthetic loopback-сайте:
 
 ```bash
@@ -156,8 +159,12 @@ XINGCHI_BROWSER_E2E=1 py -3.12 -B -m pytest tests/test_browser_e2e.py -q
 
 - Browser-режим требует установленный Camoufox; HTTP-режим не смешивается с ним
   внутри задания.
-- Retry при транспортной ошибке в пуле нет: ошибка upstream возвращается как
-  `502 upstream_error`.
+- Failover работает только для `/v1/chat/completions` при включённом
+  `--chat-bridge`; raw `/v1/responses` и другие пути идут без failover.
+- В SSE retry невозможен после отправки 200-заголовков (они уходят до первого
+  события); после этого ошибка завершает поток error-событием.
+- `--require-tor` сравнивает exit с прямым IP и требует прямого DNS; в среде без
+  прямого DNS он падает fail-closed, хотя upstream может идти через Tor.
 - Живой прогон 100 параллельных: **100/100**, ровно по 10 запросов на аккаунт,
   p95 ~22 с, после снятия 30-секундного idle-timeout в Tor-релее. До этого
   фикса было 97/100 (3×502 на паузе upstream).

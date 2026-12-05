@@ -96,6 +96,23 @@ class _ClientGone(Exception):
     """Клиент разорвал соединение до отправки тела."""
 
 
+class _UpstreamFailure(Exception):
+    """Ошибка апстрима до отправки ответа клиенту; можно повторить."""
+
+    def __init__(self, status: int, payload: bytes, content_type: str | None,
+                 encoding: str | None, headers: dict[str, str]) -> None:
+        super().__init__(f"upstream {status}")
+        self.status = status
+        self.payload = payload
+        self.content_type = content_type
+        self.encoding = encoding
+        self.headers = headers
+
+    @property
+    def retryable(self) -> bool:
+        return self.status in (401, 403, 429) or 500 <= self.status <= 599
+
+
 class _NoRedirect(HTTPRedirectHandler):
     """Не следовать редиректам: статус и тело апстрима уходят клиенту как есть."""
 
@@ -463,6 +480,8 @@ class Scheduler:
         self._condition = threading.Condition()
         self._cursor = 0
         self._in_flight = 0
+        self._disabled: set[int] = set()
+        self._cooldowns: dict[int, float] = {}
 
     @property
     def per_account(self) -> int:
@@ -479,15 +498,43 @@ class Scheduler:
         with self._condition:
             return list(self._counts)
 
-    def acquire(self, timeout: float) -> int:
+    def disable(self, index: int) -> None:
+        """Исключить аккаунт из ротации (например, USER_INACTIVE)."""
+        with self._condition:
+            self._disabled.add(index)
+            self._condition.notify_all()
+
+    def cooldown(self, index: int, seconds: float = 30.0) -> None:
+        """Временно исключить аккаунт после 429."""
+        with self._condition:
+            self._cooldowns[index] = time.monotonic() + max(0.0, seconds)
+            self._condition.notify_all()
+
+    def has_eligible(self, exclude: set[int] | None = None) -> bool:
+        """Есть ли аккаунт, который вообще можно попробовать (без cooldown)."""
+        excluded = set(exclude or ())
+        with self._condition:
+            return any(
+                index not in self._disabled and index not in excluded
+                for index in range(len(self._accounts))
+            )
+
+    def acquire(self, timeout: float, exclude: set[int] | None = None) -> int:
         """Занять слот; ждать до timeout секунд, затем QueueTimeoutError."""
         if timeout < 0:
             timeout = 0.0
         deadline = time.monotonic() + timeout
+        excluded = set(exclude or ())
         with self._condition:
             while True:
-                available = [index for index, count in enumerate(self._counts)
-                             if count < self._per_account]
+                now = time.monotonic()
+                available = [
+                    index for index, count in enumerate(self._counts)
+                    if count < self._per_account
+                    and index not in self._disabled
+                    and index not in excluded
+                    and self._cooldowns.get(index, 0.0) <= now
+                ]
                 if available:
                     minimum = min(self._counts[index] for index in available)
                     choices = [index for index in available
@@ -503,7 +550,21 @@ class Scheduler:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise QueueTimeoutError("Нет свободного слота пула.")
-                self._condition.wait(remaining)
+                potential = [
+                    index for index in range(len(self._accounts))
+                    if index not in self._disabled and index not in excluded
+                ]
+                if not potential:
+                    raise QueueTimeoutError("Нет доступных аккаунтов пула.")
+                wait_for = remaining
+                cooldown_left = [
+                    self._cooldowns.get(index, 0.0) - now
+                    for index in potential
+                    if self._cooldowns.get(index, 0.0) > now
+                ]
+                if cooldown_left:
+                    wait_for = min(wait_for, max(0.0, min(cooldown_left)))
+                self._condition.wait(wait_for)
 
     def release(self, index: int) -> None:
         """Освободить слот; повторный release игнорируется."""
@@ -843,23 +904,45 @@ class PoolHandler(BaseHTTPRequestHandler):
                 503, "Пул пуст: нет аккаунтов с ключом выбранной группы.",
                 "service_unavailable",
             ), "-"
-        try:
-            index = self.server.scheduler.acquire(self.server.queue_timeout)
-        except QueueTimeoutError:
-            return self._json_error(
-                429,
-                "Все слоты пула заняты; повторите запрос позже.",
-                "rate_limit_error",
-                code="queue_timeout",
-                headers={"Retry-After": "1"},
-            ), "-"
-        account = self.server.pool.accounts[index]
-        try:
-            if bridge_payload is not None:
-                return self._forward_chat(account, bridge_payload), mask_email(account.email)
-            return self._forward(account, body), mask_email(account.email)
-        finally:
-            self.server.scheduler.release(index)
+        attempts = self.server.retries + 1 if bridge_payload is not None else 1
+        tried: set[int] = set()
+        last_failure: _UpstreamFailure | None = None
+        last_tag = "-"
+        for _ in range(attempts):
+            try:
+                index = self.server.scheduler.acquire(
+                    self.server.queue_timeout, exclude=tried,
+                )
+            except QueueTimeoutError:
+                if last_failure is not None:
+                    return self._send_failure(last_failure), last_tag
+                return self._json_error(
+                    429,
+                    "Все слоты пула заняты; повторите запрос позже.",
+                    "rate_limit_error",
+                    code="queue_timeout",
+                    headers={"Retry-After": "1"},
+                ), "-"
+            tried.add(index)
+            account = self.server.pool.accounts[index]
+            last_tag = mask_email(account.email)
+            try:
+                if bridge_payload is not None:
+                    return self._forward_chat(account, bridge_payload), last_tag
+                return self._forward(account, body), last_tag
+            except _UpstreamFailure as exc:
+                last_failure = exc
+                if exc.status in (401, 403):
+                    self.server.scheduler.disable(index)
+                elif exc.status == 429:
+                    self.server.scheduler.cooldown(index, 30.0)
+            finally:
+                self.server.scheduler.release(index)
+            if not self.server.scheduler.has_eligible(exclude=tried):
+                break
+        if last_failure is not None:
+            return self._send_failure(last_failure), last_tag
+        return self._json_error(502, "Апстрим недоступен.", "upstream_error"), "-"
 
     def _read_body(self) -> bytes:
         transfer = self.headers.get("Transfer-Encoding")
@@ -948,29 +1031,55 @@ class PoolHandler(BaseHTTPRequestHandler):
         try:
             response = opener.open(request, timeout=self.server.upstream_timeout)
         except HTTPError as exc:
-            return self._upstream_error(exc)
+            failure = self._http_failure(exc)
+            if failure.retryable:
+                raise failure
+            return self._send_failure(failure)
         except (URLError, TimeoutError, OSError, http.client.HTTPException):
-            return self._json_error(502, "Апстрим недоступен.", "upstream_error")
+            raise _UpstreamFailure(
+                502,
+                json.dumps({"error": {"message": "Апстрим недоступен.",
+                                      "type": "upstream_error"}}).encode("utf-8"),
+                "application/json", None, {},
+            ) from None
         model = payload.get("model")
         model = model if isinstance(model, str) and model else self.server.model
         try:
             content_type = response.headers.get("Content-Type")
             if _is_event_stream(content_type):
                 if not stream:
-                    return self._json_error(
-                        502, "Апстрим вернул SSE на не-стриминговый запрос.",
-                        "upstream_error",
+                    raise _UpstreamFailure(
+                        502,
+                        json.dumps({"error": {
+                            "message": "Апстрим вернул SSE на не-стриминговый запрос.",
+                            "type": "upstream_error",
+                        }}).encode("utf-8"),
+                        "application/json", None, {},
                     )
                 self._bridge_stream(response, model)
                 return 200
-            raw = response.read()
+            try:
+                raw = response.read()
+            except (OSError, http.client.HTTPException):
+                raise _UpstreamFailure(
+                    502,
+                    json.dumps({"error": {
+                        "message": "Апстрим оборвал ответ.",
+                        "type": "upstream_error",
+                    }}).encode("utf-8"),
+                    "application/json", None, {},
+                ) from None
             try:
                 translated = responses_to_chat(json.loads(raw), model=model)
             except (ValueError, BridgeError):
-                return self._json_error(
-                    502, "Апстрим вернул некорректный Responses-ответ.",
-                    "upstream_error",
-                )
+                raise _UpstreamFailure(
+                    502,
+                    json.dumps({"error": {
+                        "message": "Апстрим вернул некорректный Responses-ответ.",
+                        "type": "upstream_error",
+                    }}).encode("utf-8"),
+                    "application/json", None, {},
+                ) from None
             if stream:
                 self._chat_as_stream(translated)
             else:
@@ -978,6 +1087,31 @@ class PoolHandler(BaseHTTPRequestHandler):
             return 200
         finally:
             response.close()
+
+    def _http_failure(self, exc: HTTPError) -> _UpstreamFailure:
+        try:
+            try:
+                payload = exc.read()
+            except Exception:
+                payload = b""
+            content_type = exc.headers.get("Content-Type") if exc.headers else None
+            encoding = exc.headers.get("Content-Encoding") if exc.headers else None
+            extra: dict[str, str] = {}
+            if exc.headers:
+                for name in ("Retry-After", "x-request-id"):
+                    value = exc.headers.get(name)
+                    if value:
+                        extra[name] = value
+            return _UpstreamFailure(exc.code, payload, content_type, encoding, extra)
+        finally:
+            exc.close()
+
+    def _send_failure(self, failure: _UpstreamFailure) -> int:
+        self._send_buffered(
+            failure.status, failure.payload, failure.content_type,
+            failure.encoding, headers=failure.headers,
+        )
+        return failure.status
 
     def _chat_as_stream(self, translated: dict[str, Any]) -> None:
         """Отдать уже готовый Chat-ответ одним SSE-потоком."""
@@ -1255,6 +1389,7 @@ class PoolHTTPServer(ThreadingHTTPServer):
         upstream_timeout: float,
         originator: str = DEFAULT_ORIGINATOR,
         chat_bridge: bool = DEFAULT_CHAT_BRIDGE,
+        retries: int = 1,
         probed: int = 0,
         skipped: int = 0,
     ) -> None:
@@ -1263,6 +1398,7 @@ class PoolHTTPServer(ThreadingHTTPServer):
         self.model = model
         self.originator = originator
         self.chat_bridge = chat_bridge
+        self.retries = retries
         self.proxy = proxy
         self.client_key = client_key
         self.queue_timeout = queue_timeout
@@ -1310,12 +1446,15 @@ def create_server(
     upstream_timeout: float = 600.0,
     originator: str = DEFAULT_ORIGINATOR,
     chat_bridge: bool = DEFAULT_CHAT_BRIDGE,
+    retries: int = 1,
     probed: int = 0,
     skipped: int = 0,
 ) -> PoolHTTPServer:
     """Создать (но не запустить) сервер пула."""
     if per_account < 1:
         raise PoolError("--per-account должен быть не меньше 1.")
+    if type(retries) is not int or not 0 <= retries <= 3:
+        raise PoolError("--retries должен быть целым от 0 до 3.")
     if not model.strip():
         raise PoolError("Имя модели не должно быть пустым.")
     if any(ord(char) < 32 or ord(char) == 127 for char in originator):
@@ -1335,6 +1474,7 @@ def create_server(
         upstream_timeout=upstream_timeout,
         originator=originator,
         chat_bridge=chat_bridge,
+        retries=retries,
         probed=probed,
         skipped=skipped,
     )
@@ -1471,6 +1611,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--chat-bridge", action=argparse.BooleanOptionalAction,
                         default=DEFAULT_CHAT_BRIDGE,
                         help="Переводить /v1/chat/completions в Responses (по умолчанию включено).")
+    parser.add_argument("--retries", type=int, default=1,
+                        help="Повторы на другом аккаунте при 401/403/429/5xx; 0–3.")
     parser.add_argument("--probe", action=argparse.BooleanOptionalAction,
                         default=True,
                         help="Проверять живость ключей при старте (по умолчанию включено).")
@@ -1601,6 +1743,7 @@ def main(argv: list[str] | None = None) -> int:
             upstream_timeout=args.upstream_timeout,
             originator=args.originator,
             chat_bridge=args.chat_bridge,
+            retries=args.retries,
             probed=probed,
             skipped=probe_skipped,
         )

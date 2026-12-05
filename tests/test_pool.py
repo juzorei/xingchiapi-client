@@ -210,6 +210,32 @@ class _UpstreamHandler(BaseHTTPRequestHandler):
         length = int(raw_length) if raw_length else 0
         body = self.rfile.read(length) if length else b""
         self.state.record(self.command, self.path, self.headers, body)
+        authorization = self.headers.get("Authorization", "")
+        key = authorization[len("Bearer "):] if authorization.startswith("Bearer ") else ""
+        if key in self.state.dead_keys:
+            self._send(401, _json_bytes({
+                "error": {"message": "USER_INACTIVE", "type": "authentication_error"},
+            }), "application/json")
+            return
+        if key in self.state.rate_keys:
+            self._send(429, _json_bytes({
+                "error": {"message": "rate limited", "type": "rate_limit_error"},
+            }), "application/json", headers={"Retry-After": "1"})
+            return
+        if key in self.state.server_error_keys:
+            self._send(500, _json_bytes({
+                "error": {"message": "upstream 500", "type": "server_error"},
+            }), "application/json")
+            return
+        if key in self.state.bad_request_keys:
+            self._send(400, _json_bytes({
+                "error": {"message": "bad request", "type": "invalid_request_error"},
+            }), "application/json")
+            return
+        if key in self.state.drop_once_keys:
+            self.state.drop_once_keys.discard(key)
+            self.close_connection = True
+            return
         if self.headers.get("X-Test-Fail") == "1":
             payload = b'{"error":{"message":"upstream limit","type":"rate_limit_error"}}'
             self._send(429, payload, "application/json",
@@ -366,6 +392,9 @@ class FakeUpstream:
         self.omit_completed = False
         self.wrong_shape = False
         self.sse_delay = 0.0
+        self.rate_keys: set[str] = set()
+        self.server_error_keys: set[str] = set()
+        self.bad_request_keys: set[str] = set()
         self.delay_keys: set[str] = set()
         self.dead_keys: set[str] = set()
         self.drop_once_keys: set[str] = set()
@@ -1433,6 +1462,139 @@ class ServerTests(unittest.TestCase):
             headers={"Sec-Fetch-Site": "cross-site"},
         )
         self.assertEqual(status, 403)
+
+    def test_chat_failover_disables_dead_key_and_uses_next_account(self) -> None:
+        first = self.pool.accounts[0].key
+        self.upstream.dead_keys.add(first)
+        server = self.start(per_account=1, chat_bridge=True, retries=1)
+        status, _, payload = post_json(
+            server.server_address[1], "/v1/chat/completions", {
+                "model": "gpt-6.1-sol",
+                "messages": [{"role": "user", "content": "hi"}],
+            },
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(payload)["choices"][0]["message"]["content"], "hello")
+        self.assertEqual(len(self.upstream.calls), 2)
+        self.assertEqual(self.upstream.calls[0]["auth"], f"Bearer {first}")
+        self.assertNotEqual(self.upstream.calls[1]["auth"], f"Bearer {first}")
+        self.assertIn(0, server.scheduler._disabled)
+
+    def test_disabled_key_is_not_reused_on_next_request(self) -> None:
+        first = self.pool.accounts[0].key
+        self.upstream.dead_keys.add(first)
+        server = self.start(per_account=1, chat_bridge=True, retries=1)
+        for _ in range(2):
+            status, _, _ = post_json(
+                server.server_address[1], "/v1/chat/completions", {
+                    "model": "gpt-6.1-sol",
+                    "messages": [{"role": "user", "content": "hi"}],
+                },
+            )
+            self.assertEqual(status, 200)
+        self.assertEqual(len(self.upstream.calls), 3)
+        self.assertEqual(
+            sum(1 for call in self.upstream.calls
+                if call["auth"] == f"Bearer {first}"),
+            1,
+        )
+
+    def test_chat_failover_cools_down_rate_limited_key(self) -> None:
+        first = self.pool.accounts[0].key
+        self.upstream.rate_keys.add(first)
+        server = self.start(per_account=1, chat_bridge=True, retries=1)
+        status, _, _ = post_json(
+            server.server_address[1], "/v1/chat/completions", {
+                "model": "gpt-6.1-sol",
+                "messages": [{"role": "user", "content": "hi"}],
+            },
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(len(self.upstream.calls), 2)
+        self.assertGreater(server.scheduler._cooldowns.get(0, 0.0), time.monotonic())
+
+    def test_chat_failover_retries_transport_error_on_next_account(self) -> None:
+        first = self.pool.accounts[0].key
+        self.upstream.drop_once_keys.add(first)
+        server = self.start(per_account=1, chat_bridge=True, retries=1)
+        status, _, _ = post_json(
+            server.server_address[1], "/v1/chat/completions", {
+                "model": "gpt-6.1-sol",
+                "messages": [{"role": "user", "content": "hi"}],
+            },
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(len(self.upstream.calls), 2)
+        self.assertNotEqual(
+            self.upstream.calls[1]["auth"], f"Bearer {first}"
+        )
+
+    def test_chat_failover_on_5xx_uses_next_account(self) -> None:
+        first = self.pool.accounts[0].key
+        self.upstream.server_error_keys.add(first)
+        server = self.start(per_account=1, chat_bridge=True, retries=1)
+        status, _, _ = post_json(
+            server.server_address[1], "/v1/chat/completions", {
+                "model": "gpt-6.1-sol",
+                "messages": [{"role": "user", "content": "hi"}],
+            },
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(len(self.upstream.calls), 2)
+        self.assertNotEqual(
+            self.upstream.calls[1]["auth"], f"Bearer {first}"
+        )
+
+    def test_chat_non_retryable_400_is_passed_through(self) -> None:
+        first = self.pool.accounts[0].key
+        self.upstream.bad_request_keys.add(first)
+        server = self.start(per_account=1, chat_bridge=True, retries=1)
+        status, _, payload = post_json(
+            server.server_address[1], "/v1/chat/completions", {
+                "model": "gpt-6.1-sol",
+                "messages": [{"role": "user", "content": "hi"}],
+            },
+        )
+        self.assertEqual(status, 400)
+        self.assertEqual(len(self.upstream.calls), 1)
+        self.assertIn("bad request", payload.decode())
+
+    def test_chat_all_attempts_exhausted_returns_one_final_error(self) -> None:
+        for account in self.pool.accounts:
+            self.upstream.dead_keys.add(account.key)
+        server = self.start(per_account=1, chat_bridge=True, retries=1)
+        status, _, payload = post_json(
+            server.server_address[1], "/v1/chat/completions", {
+                "model": "gpt-6.1-sol",
+                "messages": [{"role": "user", "content": "hi"}],
+            },
+        )
+        self.assertEqual(status, 401)
+        self.assertEqual(len(self.upstream.calls), 2)
+        self.assertIn("USER_INACTIVE", payload.decode())
+
+    def test_scheduler_all_disabled_fails_fast(self) -> None:
+        scheduler = xingchi_pool.Scheduler(self.pool.accounts, 1)
+        for index in range(len(self.pool.accounts)):
+            scheduler.disable(index)
+        started = time.monotonic()
+        with self.assertRaises(xingchi_pool.QueueTimeoutError):
+            scheduler.acquire(1.0)
+        self.assertLess(time.monotonic() - started, 0.5)
+
+    def test_chat_failover_can_be_disabled(self) -> None:
+        first = self.pool.accounts[0].key
+        self.upstream.dead_keys.add(first)
+        server = self.start(per_account=1, chat_bridge=True, retries=0)
+        status, _, payload = post_json(
+            server.server_address[1], "/v1/chat/completions", {
+                "model": "gpt-6.1-sol",
+                "messages": [{"role": "user", "content": "hi"}],
+            },
+        )
+        self.assertEqual(status, 401)
+        self.assertEqual(len(self.upstream.calls), 1)
+        self.assertIn("USER_INACTIVE", payload.decode())
 
     def test_chat_bridge_can_be_disabled(self) -> None:
         server = self.start(per_account=1, queue_timeout=2, chat_bridge=False)
