@@ -38,7 +38,7 @@ class AccountDisabled(ApiError):
 
 
 _TURNSTILE = 'Сайт требует Turnstile: нужен свежий токен в XINGCHI_TURNSTILE_TOKEN ' \
-             '(страница captcha-slot.html из сессии или браузер).'
+             '(получите его в браузере, работающем через Tor).'
 _CODE_TOKEN = re.compile(r'[A-Z][A-Z0-9_]{2,64}\Z')
 _KNOWN_ERRORS = {
     'TURNSTILE_VERIFICATION_FAILED': _TURNSTILE,

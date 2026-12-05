@@ -13,6 +13,7 @@ from xingchi_accounts import AccountBook, AccountsError
 from xingchi_api import Service
 from xingchi_jobs import JobError, JobManager
 from xingchi_repository import Repository
+from xingchi_tor import verify_required_route
 
 HERE = Path(__file__).resolve().parent
 DEFAULT_DB = HERE / "data" / "client.sqlite3"
@@ -383,6 +384,11 @@ def _menu(args: argparse.Namespace) -> int:
 def main(argv: list[str] | None = None) -> int:
     """Вернуть 0 при успехе, 2 при ошибке/ожидании, 130 при прерывании."""
     args = parser().parse_args(argv)
+    try:
+        verify_required_route()
+    except (RuntimeError, ValueError):
+        print("Ошибка Tor: маршрут через прокси не подтверждён.", file=sys.stderr)
+        return 2
     try:
         if args.command == "menu":
             return _menu(args)

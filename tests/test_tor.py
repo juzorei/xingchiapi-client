@@ -128,6 +128,19 @@ class ProxyOpenerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             xingchi_tor.proxy_opener("http://10.0.0.1:9410")
 
+    def test_no_proxy_env_does_not_bypass_pinned_proxy(self) -> None:
+        with patch.dict(os.environ, {"NO_PROXY": "*", "no_proxy": "*"}):
+            opener = xingchi_tor.proxy_opener("http://127.0.0.1:9410")
+        handler = next(
+            item for item in opener.handlers
+            if isinstance(item, urllib.request.ProxyHandler)
+        )
+        request = urllib.request.Request("https://api.example.test/v1/models")
+        self.assertIsNone(
+            handler.proxy_open(request, "http://127.0.0.1:9410", "https")
+        )
+        self.assertEqual(request.host, "127.0.0.1:9410")
+
 
 class _FakeResponse(io.BytesIO):
     pass
@@ -246,6 +259,38 @@ class VerifyExitTests(unittest.TestCase):
                 echo_urls=("https://echo.test/ip",),
             )
         self.assertIn("IP", str(caught.exception))
+
+
+class VerifyRequiredRouteTests(unittest.TestCase):
+    def setUp(self) -> None:
+        xingchi_tor._VERIFIED_ROUTE = None
+        self.addCleanup(setattr, xingchi_tor, "_VERIFIED_ROUTE", None)
+
+    def test_without_require_tor_does_not_touch_network(self) -> None:
+        with _env(XINGCHI_PROXY="http://127.0.0.1:9410"), patch(
+            "xingchi_tor.verify_exit",
+        ) as verify:
+            self.assertEqual(
+                xingchi_tor.verify_required_route(), "http://127.0.0.1:9410",
+            )
+        verify.assert_not_called()
+
+    def test_require_tor_verifies_once_per_proxy(self) -> None:
+        with _env(
+            XINGCHI_REQUIRE_TOR="1",
+            XINGCHI_PROXY="http://127.0.0.1:9410",
+        ), patch("xingchi_tor.verify_exit", return_value="203.0.113.7") as verify:
+            self.assertEqual(
+                xingchi_tor.verify_required_route(), "http://127.0.0.1:9410",
+            )
+            self.assertEqual(
+                xingchi_tor.verify_required_route(), "http://127.0.0.1:9410",
+            )
+        self.assertEqual(verify.call_count, 1)
+
+    def test_require_tor_without_proxy_fails(self) -> None:
+        with _env(XINGCHI_REQUIRE_TOR="1"), self.assertRaises(RuntimeError):
+            xingchi_tor.verify_required_route()
 
 
 if __name__ == "__main__":

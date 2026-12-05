@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 import sys
 import tempfile
 import unittest
@@ -105,6 +106,22 @@ class DisabledAccountJobTests(unittest.TestCase):
             [event for event in self.events if event[1] == "user0@example.invalid"],
             [("login", "user0@example.invalid"), ("me", "user0@example.invalid")],
         )
+
+    def test_disabled_account_clears_checkpoint_state(self) -> None:
+        self.repo.upsert(saved(0))
+        manager = self.manager("me")
+        result = self.finish(manager, manager.start("refresh", interval=0, max_attempts=3))
+        self.assertEqual(result["status"], "completed")
+        connection = sqlite3.connect(str(self.repo.path))
+        try:
+            rows = connection.execute(
+                "SELECT state_json FROM job_items WHERE email=?",
+                ("user0@example.invalid",),
+            ).fetchall()
+        finally:
+            connection.close()
+        self.assertTrue(rows)
+        self.assertTrue(all(row[0] == "{}" for row in rows))
 
     def test_checkin_deletes_disabled_account_marks_done_and_continues(self) -> None:
         self.repo.upsert(saved(0))

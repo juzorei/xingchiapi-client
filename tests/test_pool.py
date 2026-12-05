@@ -732,6 +732,20 @@ class StartupSecurityTests(unittest.TestCase):
         self.assertIn("client-key", err)
         self.assertNotIn("Слушаю", out)
 
+    def test_create_server_rejects_foreign_base_url(self) -> None:
+        account = AccountKeys(
+            email="a@example.invalid", key_name="k", key="sk-" + "x" * 30,
+            group_id=3, group="GPT公益", base_url="http://10.0.0.1/v1",
+        )
+        with self.assertRaises(PoolError):
+            create_server(Pool(accounts=[account]), port=0)
+
+    def test_create_server_rejects_non_loopback_proxy(self) -> None:
+        with self.assertRaises(PoolError):
+            create_server(Pool(accounts=[]), port=0, proxy="http://10.0.0.1:3128")
+        with self.assertRaises(PoolError):
+            create_server(Pool(accounts=[]), port=0, proxy="http://user:pass@127.0.0.1:9410")
+
     def test_require_tor_needs_proxy(self) -> None:
         code, _, err = self._run(["--require-tor", "--allow-direct"])
         self.assertNotEqual(code, 0)
@@ -1401,6 +1415,24 @@ class ServerTests(unittest.TestCase):
         )
         self.assertEqual(status, 429)
         self.assertEqual(headers.get("Retry-After"), "7")
+
+    def test_foreign_host_and_origin_are_rejected(self) -> None:
+        server = self.start(per_account=1, queue_timeout=2)
+        status, _, _ = request(
+            server.server_address[1], "GET", "/health",
+            headers={"Host": "evil.example"},
+        )
+        self.assertEqual(status, 403)
+        status, _, _ = request(
+            server.server_address[1], "GET", "/health",
+            headers={"Origin": "https://evil.example"},
+        )
+        self.assertEqual(status, 403)
+        status, _, _ = request(
+            server.server_address[1], "GET", "/health",
+            headers={"Sec-Fetch-Site": "cross-site"},
+        )
+        self.assertEqual(status, 403)
 
     def test_chat_bridge_can_be_disabled(self) -> None:
         server = self.start(per_account=1, queue_timeout=2, chat_bridge=False)

@@ -34,9 +34,7 @@ from urllib.parse import urlsplit
 from urllib.request import (
     HTTPRedirectHandler,
     OpenerDirector,
-    ProxyHandler,
     Request,
-    build_opener,
 )
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -47,12 +45,15 @@ from xingchi_chat_bridge import (
     parse_sse_data,
     responses_to_chat,
 )
+from xingchi_tor import proxy_opener, validate_proxy
 
 DEFAULT_BASE_URL = "https://api.xingchiapi.com/v1"
 DEFAULT_MODEL = "gpt-6.1-sol"
 DEFAULT_ORIGINATOR = "codex_cli_rs"
 DEFAULT_GROUP = "gpt"
 DEFAULT_CHAT_BRIDGE = True
+ALLOWED_UPSTREAM_HOST = "api.xingchiapi.com"
+LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost"})
 DEFAULT_ECHO_URL = "https://api.ipify.org"
 SSE_KEEPALIVE = 15.0
 MAX_REQUEST_BODY = 128 * 1024 * 1024
@@ -191,14 +192,11 @@ def _valid_base_url(value: object) -> str | None:
 
 
 def _valid_proxy(value: str) -> str:
-    """Проверить HTTP-прокси; SOCKS и прочие схемы не поддерживаются."""
+    """Проверить loopback HTTP-прокси тем же валидатором, что и Tor-транспорт."""
     try:
-        parts = urlsplit(value)
-    except ValueError:
-        raise PoolError("Некорректный URL прокси.") from None
-    if parts.scheme.casefold() not in ("http", "https") or not parts.hostname:
-        raise PoolError("Прокси должен быть HTTP-прокси вида http://127.0.0.1:9410.")
-    return value
+        return validate_proxy(value)
+    except ValueError as exc:
+        raise PoolError(str(exc)) from None
 
 
 def _group_fields(item: dict[str, Any]) -> tuple[int | None, str | None]:
@@ -518,12 +516,6 @@ class Scheduler:
             self._condition.notify_all()
 
 
-def _proxy_map(proxy: str | None) -> dict[str, str]:
-    if not proxy:
-        return {}
-    return {"http": proxy, "https": proxy}
-
-
 def _join_url(base_url: str, raw_path: str) -> str:
     """Склеить base_url и клиентский путь без дублирования /v1."""
     split = urlsplit(raw_path)
@@ -550,7 +542,7 @@ def _loopback(host: str) -> bool:
 
 def _fetch_ip(proxy: str | None, echo_url: str, timeout: float) -> str:
     """Получить exit IP через прокси (proxy=None — прямой запрос)."""
-    opener = build_opener(ProxyHandler(_proxy_map(proxy)))
+    opener = proxy_opener(proxy)
     try:
         request = Request(
             echo_url,
@@ -590,7 +582,7 @@ def _probe_url(base_url: str) -> str:
 def _probe_once(account: AccountKeys, proxy: str | None,
                 timeout: float) -> tuple[bool, str, bool]:
     """Один GET /models: (жив, причина, имеет ли смысл повторить)."""
-    opener = build_opener(_NoRedirect(), ProxyHandler(_proxy_map(proxy)))
+    opener = proxy_opener(proxy, _NoRedirect())
     request = Request(
         _probe_url(account.base_url),
         headers={
@@ -649,6 +641,8 @@ def probe_pool(pool: Pool, *, proxy: str | None = None, workers: int = 8,
     статус — один повтор, затем исключить. В лог уходят только маска email,
     группа и статус.
     """
+    for account in pool.accounts:
+        _validate_account_base(account)
     accounts = list(pool.accounts)
     outcomes: dict[int, tuple[bool, str]] = {}
     if accounts:
@@ -712,6 +706,31 @@ class PoolHandler(BaseHTTPRequestHandler):
     def do_OPTIONS(self) -> None:
         self._handle()
 
+    def _request_allowed(self) -> bool:
+        """Защита loopback-пула от CSRF/DNS rebinding; при client-key решает auth."""
+        if self.server.client_key:
+            return True
+        port = str(self.server.server_address[1])
+        host = self.headers.get("Host", "").strip().casefold()
+        if host not in {f"127.0.0.1:{port}", f"localhost:{port}", f"[::1]:{port}"}:
+            return False
+        site = self.headers.get("Sec-Fetch-Site")
+        if site is not None and site not in ("same-origin", "none"):
+            return False
+        origin = self.headers.get("Origin")
+        if origin is not None:
+            try:
+                parts = urlsplit(origin)
+            except ValueError:
+                return False
+            if (
+                parts.scheme not in ("http", "https")
+                or parts.hostname not in ("127.0.0.1", "localhost", "::1")
+                or parts.port != int(port)
+            ):
+                return False
+        return True
+
     def _handle(self) -> None:
         started = time.perf_counter()
         self._headers_sent = False
@@ -719,7 +738,11 @@ class PoolHandler(BaseHTTPRequestHandler):
         account_tag = "-"
         status: int | None = None
         try:
-            if path == "/health":
+            if not self._request_allowed():
+                status = self._json_error(
+                    403, "Пул доступен только локальному клиенту.", "forbidden"
+                )
+            elif path == "/health":
                 status = self._health()
             elif path == "/v1/models":
                 status = self._models()
@@ -1087,6 +1110,8 @@ class PoolHandler(BaseHTTPRequestHandler):
                     continue
                 for chunk in translator.feed(event):
                     write(chunk)
+                if translator.finished:
+                    break
         except (OSError, http.client.HTTPException):
             failed = True
         finally:
@@ -1245,8 +1270,31 @@ class PoolHTTPServer(ThreadingHTTPServer):
         self.probed = probed
         self.skipped = skipped
         self.scheduler = Scheduler(pool.accounts, per_account)
-        self.opener = build_opener(_NoRedirect(), ProxyHandler(_proxy_map(proxy)))
+        self.opener = proxy_opener(proxy, _NoRedirect())
         super().__init__(address, PoolHandler)
+
+
+def _validate_account_base(account: AccountKeys) -> None:
+    """Не отправлять ключи на произвольный host из подменённого state_json."""
+    try:
+        parts = urlsplit(account.base_url)
+        port = parts.port
+    except ValueError:
+        raise PoolError("Некорректный base_url аккаунта.") from None
+    host = (parts.hostname or "").casefold()
+    if parts.username or parts.password or parts.query or parts.fragment:
+        raise PoolError("base_url аккаунта не должен содержать userinfo, query или fragment.")
+    if parts.scheme.casefold() == "https" and host == ALLOWED_UPSTREAM_HOST and port in (None, 443):
+        return
+    if host in LOOPBACK_HOSTS and parts.scheme.casefold() in ("http", "https"):
+        return
+    if host.endswith(".invalid") and parts.scheme.casefold() in ("http", "https"):
+        # RFC 2606: тестовые имена не маршрутизируются.
+        return
+    raise PoolError(
+        f"Недопустимый base_url у аккаунта {mask_email(account.email)}: "
+        f"разрешён только https://{ALLOWED_UPSTREAM_HOST} или loopback для тестов."
+    )
 
 
 def create_server(
@@ -1272,6 +1320,8 @@ def create_server(
         raise PoolError("Имя модели не должно быть пустым.")
     if any(ord(char) < 32 or ord(char) == 127 for char in originator):
         raise PoolError("Originator содержит управляющие символы.")
+    for account in pool.accounts:
+        _validate_account_base(account)
     if proxy is not None:
         proxy = _valid_proxy(proxy)
     return PoolHTTPServer(

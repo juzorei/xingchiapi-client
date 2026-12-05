@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import http.client
 import ipaddress
 import os
@@ -93,16 +94,58 @@ def require_proxy(proxy: str | None = None) -> str | None:
     return proxy
 
 
+_VERIFIED_ROUTE: str | None = None
+
+
+def verify_required_route() -> str | None:
+    """При ``XINGCHI_REQUIRE_TOR`` проверить exit до первого сетевого запроса.
+
+    Проверка кешируется на процесс для одного и того же прокси, чтобы не делать
+    лишний echo-запрос на каждый вызов.
+    """
+    global _VERIFIED_ROUTE
+    proxy = require_proxy()
+    if proxy is None:
+        return None
+    if _require_tor() and _VERIFIED_ROUTE != proxy:
+        verify_exit(proxy)
+        _VERIFIED_ROUTE = proxy
+    return proxy
+
+
+class _PinnedProxyHandler(urllib.request.ProxyHandler):
+    """ProxyHandler без ``proxy_bypass``: NO_PROXY не должен обходить Tor."""
+
+    def proxy_open(self, req, proxy, type):  # type: ignore[override]
+        orig_type = req.type
+        proxy_type, user, password, hostport = urllib.request._parse_proxy(proxy)
+        if proxy_type is None:
+            proxy_type = orig_type
+        if user and password:
+            user_pass = f"{urllib.parse.unquote(user)}:{urllib.parse.unquote(password)}"
+            creds = base64.b64encode(user_pass.encode()).decode("ascii")
+            req.add_header("Proxy-authorization", "Basic " + creds)
+        hostport = urllib.parse.unquote(hostport)
+        req.set_proxy(hostport, proxy_type)
+        if orig_type == proxy_type or orig_type == "https":
+            return None
+        return self.parent.open(req, timeout=req.timeout)
+
+
 def proxy_opener(
     proxy: str | None,
     *handlers: urllib.request.BaseHandler,
 ) -> urllib.request.OpenerDirector:
-    """Собрать opener с HTTP/HTTPS-прокси на loopback."""
+    """Собрать opener с HTTP/HTTPS-прокси на loopback.
+
+    Прокси обязателен и не отключается через NO_PROXY. При ``proxy=None``
+    ставится пустой ProxyHandler, чтобы не подхватить HTTP(S)_PROXY из env.
+    """
     if proxy is not None:
         validate_proxy(proxy)
-        proxy_handler = urllib.request.ProxyHandler({"http": proxy, "https": proxy})
+        proxy_handler = _PinnedProxyHandler({"http": proxy, "https": proxy})
         return urllib.request.build_opener(proxy_handler, *handlers)
-    return urllib.request.build_opener(*handlers)
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), *handlers)
 
 
 def _fetch_ip(

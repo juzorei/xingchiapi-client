@@ -16,6 +16,7 @@ from xingchi_checkin import CheckinRunner
 from xingchi_flow import FlowError, Provisioner
 from xingchi_http import ApiError
 from xingchi_state import StateError, StateStore, import_legacy
+from xingchi_tor import verify_required_route
 
 DEFAULT_STATE = Path(__file__).resolve().parent / 'data' / 'account.jsonl'
 
@@ -146,6 +147,11 @@ def _api_scope(execution_mode: str, *, account_id: str | None = None) -> Iterato
 
 def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
+    try:
+        verify_required_route()
+    except (RuntimeError, ValueError):
+        print('Ошибка Tor: маршрут через прокси не подтверждён.', file=sys.stderr)
+        return 2
     try:
         store = StateStore(args.state)
         with store.locked():

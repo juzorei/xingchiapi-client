@@ -210,7 +210,10 @@ def _report_slot(row: dict, name: str) -> dict:
 
 def _usable_key(value: Any) -> bool:
     return (
-        _full_key_text(value) and "*" not in value and "…" not in value
+        _full_key_text(value)
+        and value == value.strip()
+        and "*" not in value
+        and "…" not in value
     )
 
 
@@ -228,7 +231,7 @@ def _saved_keys(row: dict) -> list[dict]:
         for item in source:
             if (
                 isinstance(item, dict)
-                and _full_key_text(item.get("key"))
+                and _usable_key(item.get("key"))
                 and isinstance(item.get("name"), str)
                 and type(item.get("group_id")) is int
             ):
@@ -810,7 +813,10 @@ class Handler(BaseHTTPRequestHandler):
             self._error(404, "Сохранённый ключ этого аккаунта не найден.")
             return
         key = matches[0].get("key")
-        self._reply(200, {"api_key": key if isinstance(key, str) and key else None})
+        if not _usable_key(key):
+            self._error(404, "Полный ключ недоступен.")
+            return
+        self._reply(200, {"api_key": key})
 
     def _delete_disabled(self, row: dict, *, reply: bool = True) -> str:
         email = row.get("email")
@@ -1118,14 +1124,14 @@ class Handler(BaseHTTPRequestHandler):
             return None
         if group_id is not None and (type(group_id) is not int or group_id <= 0):
             return None
-        if not _full_key_text(key.get("key")):
+        if not _usable_key(key.get("key")):
             return None
         return key
 
     @staticmethod
     def _primary_key_record(row: dict) -> dict | None:
         key = row.get("api_key")
-        if not _full_key_text(key):
+        if not _usable_key(key):
             return None
         name = row.get("api_key_name")
         return {
@@ -1146,7 +1152,10 @@ class Handler(BaseHTTPRequestHandler):
             if not pool:
                 continue
             if isinstance(saved, str) and saved:
-                match = next((key for key in pool if key.get("key") == saved), None)
+                match = next((
+                    key for key in pool
+                    if key.get("key") == saved and key.get("status") == "active"
+                ), None)
                 if match is not None:
                     chosen = match
                     break
@@ -1292,7 +1301,7 @@ class Handler(BaseHTTPRequestHandler):
                 continue
             if group_id is not None and (type(group_id) is not int or group_id <= 0):
                 continue
-            if not _full_key_text(key.get("key")):
+            if not _usable_key(key.get("key")):
                 continue
             records.append({
                 "email": row.get("email"), "key_id": key_id, "name": name if isinstance(name, str) else "",

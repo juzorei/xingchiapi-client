@@ -930,7 +930,9 @@ class JobManager:
             email = item.get("email")
         if isinstance(email, str) and email.strip():
             self.repo.delete(email)
-        self._set_item(runtime, item["id"], "done", _DISABLED_NOTE)
+        self._set_item(
+            runtime, item["id"], "done", _DISABLED_NOTE, clear_state=True,
+        )
 
     @staticmethod
     def _refresh(api: Any, store: _ItemStore, state: dict[str, Any], captcha: str | None) -> dict[str, Any]:
@@ -962,10 +964,21 @@ class JobManager:
         store.append(state)
         return state
 
-    def _set_item(self, runtime: _Runtime, item_id: str, status: str, error: str | None) -> None:
+    def _set_item(self, runtime: _Runtime, item_id: str, status: str, error: str | None,
+                  *, clear_state: bool = False) -> None:
         with self.repo._transaction(write=True) as connection:
-            connection.execute("UPDATE job_items SET status=?,error=? WHERE id=? AND job_id=?",
-                               (status, error, item_id, runtime.job_id))
+            if clear_state:
+                # У отключённого аккаунта не оставляем пароль/ключ в checkpoint.
+                connection.execute(
+                    "UPDATE job_items SET status=?,error=?,state_json='{}' "
+                    "WHERE id=? AND job_id=?",
+                    (status, error, item_id, runtime.job_id),
+                )
+            else:
+                connection.execute(
+                    "UPDATE job_items SET status=?,error=? WHERE id=? AND job_id=?",
+                    (status, error, item_id, runtime.job_id),
+                )
             connection.execute("UPDATE jobs SET updated_at=? WHERE id=?", (utc_now(), runtime.job_id))
 
     def _failed(self, runtime: _Runtime, item: dict[str, Any], store: _ItemStore, exc: Exception) -> None:

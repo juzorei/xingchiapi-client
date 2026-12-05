@@ -490,6 +490,10 @@ class TorRelay:
                 LOGGER.info("%s %s", request.method, target.host)
                 remote = self._connect(target.host, target.port)
                 remote.sendall(_forward_head(request, target))
+            # Туннель установлен: 30-секундный idle-timeout больше не нужен,
+            # иначе долгие SSE/HTTP-потоки рвутся на паузе upstream.
+            client.settimeout(None)
+            remote.settimeout(None)
             _relay_bidirectional(client, remote, rest)
         except _HttpError as exc:
             LOGGER.warning("HTTP %d %s", exc.status, exc.reason)
@@ -517,7 +521,8 @@ def _build_parser() -> argparse.ArgumentParser:
         "--bind", default="127.0.0.1", help="адрес прослушивания (только 127.0.0.1)",
     )
     parser.add_argument(
-        "--timeout", type=float, default=30.0, help="тайм-аут сокета в секундах",
+        "--timeout", type=float, default=30.0,
+        help="тайм-аут установки соединения и чтения заголовков, секунды",
     )
     return parser
 
