@@ -1,0 +1,3 @@
+{"email":"alice@example.invalid","name":"primary","key":"sk-example-000000000000000000000001","group":"GPT公益","group_id":3,"base_url":"https://api.xingchiapi.com/v1"}
+{"email":"bob@example.invalid","name":"pool","key":"sk-example-000000000000000000000002","group":"GPT公益","group_id":3,"base_url":"https://api.xingchiapi.com/v1"}
+{"email":"carol@example.invalid","name":"backup","key":"sk-example-000000000000000000000003","group":"GPT公益","group_id":3,"base_url":"https://api.xingchiapi.com/v1"}

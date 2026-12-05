@@ -1,0 +1,40 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.env
+.env.*
+data/
+.secrets/
+*.jsonl
+!examples/*.jsonl
+*.lock
+
+# Базы, отчёты и выгрузки с секретами
+*.sqlite3
+*.sqlite3-*
+*.db
+*.log
+accounts*.json
+state*.json
+all_keys.*
+keys*.csv
+keys*.txt
+pool*.csv
+BANK_*
+*.pem
+*.key
+
+# Локальные токены и слоты капчи
+.authtoken.txt
+.turnstile.txt
+*.token
+
+# Кэши инструментов
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+.vscode/
+.idea/
