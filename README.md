@@ -148,7 +148,7 @@ py -3.12 -B -X utf8 run_tests.py
 node --test tests/dashboard_ui_test.cjs
 ```
 
-Текущий прогон: **754 Python OK, 5 skipped; Node 60/60**. Пропуски — opt-in
+Текущий прогон: **756 Python OK, 5 skipped; Node 60/60**. Пропуски — opt-in
 Camoufox E2E и POSIX-проверки на Windows. Реальный E2E на synthetic loopback-сайте:
 
 ```bash

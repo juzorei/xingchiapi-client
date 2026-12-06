@@ -67,7 +67,7 @@ class ChatToResponsesTests(unittest.TestCase):
             {"type": "function_call_output", "call_id": "call_1", "output": "42"},
         ])
 
-    def test_rejects_missing_messages_and_unsupported_content(self) -> None:
+    def test_rejects_missing_messages_and_unsupported_tools(self) -> None:
         with self.assertRaises(BridgeError):
             chat_to_responses({"model": "m", "messages": []})
         with self.assertRaises(BridgeError):
@@ -75,16 +75,40 @@ class ChatToResponsesTests(unittest.TestCase):
         with self.assertRaises(BridgeError):
             chat_to_responses({
                 "model": "m",
-                "messages": [{"role": "user", "content": [{
-                    "type": "image_url", "image_url": {"url": "http://x"},
-                }]}],
-            })
-        with self.assertRaises(BridgeError):
-            chat_to_responses({
-                "model": "m",
                 "messages": [{"role": "user", "content": "hi"}],
                 "tools": [{"type": "web_search"}],
             })
+
+    def test_image_content_becomes_input_image(self) -> None:
+        body = chat_to_responses({
+            "model": "m",
+            "messages": [{"role": "user", "content": [
+                {"type": "text", "text": "look"},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAA"}},
+            ]}],
+        })
+        self.assertEqual(body["input"], [{
+            "role": "user",
+            "content": [
+                {"type": "input_text", "text": "look"},
+                {"type": "input_image", "image_url": "data:image/png;base64,AAA"},
+            ],
+        }])
+
+    def test_file_content_and_unknown_parts_do_not_400(self) -> None:
+        body = chat_to_responses({
+            "model": "m",
+            "messages": [{"role": "user", "content": [
+                {"type": "text", "text": "file"},
+                {"type": "file", "file_data": "QUJD", "filename": "a.txt"},
+                {"type": "audio", "data": "zzz"},
+            ]}],
+        })
+        content = body["input"][0]["content"]
+        self.assertIn({"type": "input_file", "filename": "a.txt", "file_data": "QUJD"}, content)
+        self.assertEqual(
+            [part["type"] for part in content], ["input_text", "input_file"]
+        )
         with self.assertRaises(BridgeError):
             chat_to_responses({
                 "model": "m",

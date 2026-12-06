@@ -16,6 +16,7 @@ class BridgeError(ValueError):
 
 
 def _text(content: Any) -> str:
+    """Текст из content; не-текстовые части заменяются маркером, а не 400."""
     if content is None:
         return ""
     if isinstance(content, str):
@@ -23,17 +24,74 @@ def _text(content: Any) -> str:
     if isinstance(content, list):
         parts: list[str] = []
         for part in content:
+            if isinstance(part, str):
+                parts.append(part)
+                continue
             if not isinstance(part, dict):
-                raise BridgeError("Некорректная часть содержимого сообщения.")
+                continue
             kind = part.get("type")
             if kind in ("text", "input_text", "output_text"):
                 value = part.get("text")
                 if isinstance(value, str):
                     parts.append(value)
-                    continue
-            raise BridgeError("Поддерживается только текстовое содержимое сообщений.")
+            elif kind in ("image", "input_image", "image_url"):
+                parts.append("[image]")
+            elif kind in ("file", "input_file"):
+                parts.append("[file]")
+            elif kind == "refusal":
+                value = part.get("refusal")
+                if isinstance(value, str):
+                    parts.append(value)
         return "".join(parts)
     raise BridgeError("Некорректное содержимое сообщения.")
+
+
+def _user_content(content: Any) -> Any:
+    """Content для Responses: строка, если только текст, иначе список частей."""
+    if isinstance(content, str):
+        return content
+    if not isinstance(content, list):
+        raise BridgeError("Некорректное содержимое сообщения.")
+    parts: list[dict[str, Any]] = []
+    for part in content:
+        if isinstance(part, str):
+            parts.append({"type": "input_text", "text": part})
+            continue
+        if not isinstance(part, dict):
+            continue
+        kind = part.get("type")
+        if kind in ("text", "input_text", "output_text"):
+            value = part.get("text")
+            if isinstance(value, str):
+                parts.append({"type": "input_text", "text": value})
+        elif kind in ("image", "input_image", "image_url"):
+            url = None
+            image_url = part.get("image_url")
+            if isinstance(image_url, dict):
+                url = image_url.get("url")
+            elif isinstance(image_url, str):
+                url = image_url
+            elif isinstance(part.get("url"), str):
+                url = part["url"]
+            if isinstance(url, str) and url:
+                parts.append({"type": "input_image", "image_url": url})
+        elif kind in ("file", "input_file"):
+            file_data = part.get("file_data") or part.get("data")
+            if isinstance(file_data, str) and file_data:
+                parts.append({
+                    "type": "input_file",
+                    "filename": part.get("filename") or part.get("name") or "file",
+                    "file_data": file_data,
+                })
+        elif kind == "refusal":
+            value = part.get("refusal")
+            if isinstance(value, str):
+                parts.append({"type": "input_text", "text": value})
+    if not parts:
+        return ""
+    if len(parts) == 1 and parts[0].get("type") == "input_text":
+        return parts[0]["text"]
+    return parts
 
 
 def _convert_tools(tools: Any) -> list[dict[str, Any]]:
@@ -118,7 +176,10 @@ def chat_to_responses(payload: dict[str, Any]) -> dict[str, Any]:
             if content:
                 instructions.append(content)
         elif role == "user":
-            items.append({"role": "user", "content": content})
+            items.append({
+                "role": "user",
+                "content": _user_content(message.get("content")),
+            })
         elif role == "assistant":
             if content:
                 items.append({"role": "assistant", "content": content})
